@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>台灣死亡率與死因儀表板</title>
+<meta name="description" content="台灣死亡率與死因儀表板。可查看歷年死亡人數與死亡率趨勢、114年死因排行與年齡結構，並查詢、排序、下載或上傳年度 CSV。">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+:root{color-scheme:light;--bg:#eef2f4;--card:#fff;--ink:#17212b;--mute:#5d6b79;--line:#d3dbe2}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#12161a;--card:#1f2226;--ink:#e2e8f2;--mute:#a3adbb;--line:#444b54}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#12161a;--card:#1f2226;--ink:#e2e8f2;--mute:#a3adbb;--line:#444b54}
+:root{padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,"Noto Sans TC",sans-serif}
+main{max-width:960px;margin:auto;padding:16px;display:grid;gap:14px;grid-template-columns:minmax(0,1fr)}
+h1{font-size:1.4rem;margin:4px 0}h2{font-size:1.1rem;margin:0 0 12px}
+section,.kpi{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
+#kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.kpi b{display:block;font-size:1.5rem}small,.kpi span{color:var(--mute)}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
+select,input,button,.btn{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:7px 10px;cursor:pointer}
+input{flex:1;min-width:180px;cursor:text}
+.chart{position:relative;height:300px}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;white-space:nowrap;font-variant-numeric:tabular-nums}
+th,td{padding:9px 8px;border-bottom:1px solid var(--line);text-align:right}
+th{cursor:pointer;color:var(--mute)}
+.up{color:#e8825f}.down{color:#3fa89f}
+</style>
+</head>
+<body>
+<main>
+<h1>台灣死亡率與死因儀表板</h1>
+<div id="kpis"></div>
+
+<section>
+<h2>歷年趨勢</h2>
+<div class="row">指標
+<select id="metric"><option value="deaths">死亡人數</option><option value="crude">粗死亡率</option><option value="std">標準化死亡率</option></select>
+<select id="from" aria-label="起始年"></select>至<select id="to" aria-label="結束年"></select>
+</div>
+<div class="chart"><canvas id="trend"></canvas></div>
+</section>
+
+<section>
+<h2>死因排行（114年）</h2>
+<div class="row">顯示<select id="top"><option value="10">前 10 大</option><option value="5">前 5 大</option></select></div>
+<div class="chart"><canvas id="causes"></canvas></div>
+<small>每十萬人口；數值由原網站圖表估讀，僅為約略值。</small>
+</section>
+
+<section>
+<h2>年齡結構（114年）</h2>
+<div class="chart"><canvas id="ages"></canvas></div>
+</section>
+
+<section>
+<h2>簡易查詢</h2>
+<div class="row">
+<input id="q" placeholder="輸入年份或死因" aria-label="搜尋年份或死因">
+<select id="set" aria-label="資料類型"><option value="year">年度資料</option><option value="cause">死因資料</option></select>
+<button id="down" type="button">下載 CSV</button>
+<label class="btn">上傳年度 CSV<input id="up" type="file" accept=".csv,text/csv" hidden></label>
+</div>
+<div class="scroll"><table id="table"></table></div>
+<small id="msg">上傳欄位：year,deaths,crude,std（民國年）。點表頭可排序。</small>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+// 資料依截圖抄錄；105–113年死亡人數為約略值
+let years=[[105,172000,733,440],[106,171000,731,425],[107,173000,735,415],[108,175000,745,408],[109,173000,735,392],[110,184000,787,405],[111,208000,893,445],[112,205000,880,428],[113,201000,862,405],[114,199576,855,395]];
+const causes=[["惡性腫瘤",235],["心臟疾病",97],["肺炎",74],["腦血管疾病",52],["糖尿病",45],["高血壓性疾病",35],["事故傷害",28],["腎炎腎病變",25],["慢性下呼吸道疾病",24],["蓄意自我傷害",16]];
+const ages=[["0–64歲",23.8],["65–74歲",21.7],["75–84歲",24.1],["85歲以上",30.4]];
+const css=v=>getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const names={deaths:"死亡人數",crude:"粗死亡率（每十萬人）",std:"標準化死亡率（每十萬人）"};
+const charts={};
+let sort=[0,1];
+
+function draw(id,type,labels,data,label,color,extra={}){
+  if(!window.Chart)return;
+  charts[id]?.destroy();
+  Chart.defaults.color=css('--mute');
+  Chart.defaults.borderColor=css('--line');
+  charts[id]=new Chart($(id),{type,data:{labels,datasets:[{label,data,backgroundColor:color}]},options:{maintainAspectRatio:false,...extra}});
+}
+function trend(){
+  const k=$('metric').value,i={deaths:1,crude:2,std:3}[k];
+  const r=years.filter(y=>y[0]>=+$('from').value&&y[0]<=+$('to').value);
+  draw('trend','bar',r.map(y=>y[0]+'年'),r.map(y=>y[i]),names[k],'#4aa19a');
+}
+function ranking(){
+  const c=causes.slice(0,+$('top').value);
+  draw('causes','bar',c.map(x=>x[0]),c.map(x=>x[1]),'死亡率','#4e80bf',{indexAxis:'y',plugins:{legend:{display:false}}});
+}
+function donut(){
+  draw('ages','doughnut',ages.map(a=>a[0]),ages.map(a=>a[1]),'占比 %',['#8b97a5','#bd6fae','#4aa19a','#4e80bf'],{plugins:{legend:{position:'bottom'}}});
+}
+function rows(){
+  const isYear=$('set').value==='year';
+  const head=isYear?['年份','死亡人數','粗死亡率','標準化死亡率','人數年增率']:['死因','每十萬人口'];
+  let data=isYear?years.map((y,i)=>[...y,i?(y[1]/years[i-1][1]-1)*100:null]):causes.map(c=>[...c]);
+  const q=$('q').value.trim().replace('年','');
+  data=data.filter(r=>String(r[0]).includes(q));
+  data.sort((a,b)=>(a[sort[0]]>b[sort[0]]?1:-1)*sort[1]);
+  return {isYear,head,data};
+}
+function table(){
+  const {isYear,head,data}=rows();
+  const cell=(v,i)=>{
+    if(isYear&&i===4)return v===null?'<td>—</td>':`<td class="${v>0?'up':'down'}">${v.toFixed(1)}%</td>`;
+    return `<td>${isYear&&i===0?v+'年':typeof v==='number'?v.toLocaleString():v}</td>`;
+  };
+  $('table').innerHTML='<tr>'+head.map((h,i)=>`<th data-i="${i}">${h}</th>`).join('')+'</tr>'+
+    (data.map(r=>'<tr>'+r.map(cell).join('')+'</tr>').join('')||'<tr><td>查無資料</td></tr>');
+}
+function refresh(){
+  years.sort((a,b)=>a[0]-b[0]);
+  const opts=years.map(y=>`<option value="${y[0]}">${y[0]}年</option>`).join('');
+  $('from').innerHTML=$('to').innerHTML=opts;
+  $('to').value=years.at(-1)[0];
+  const last=years.at(-1);
+  $('kpis').innerHTML=[[last[1].toLocaleString()+' 人',last[0]+'年總死亡人數'],['惡性腫瘤','114年首位死因'],['30.4%','114年85歲以上占比'],['76.2%','114年65歲以上占比']]
+    .map(k=>`<div class="kpi"><b>${k[0]}</b><span>${k[1]}</span></div>`).join('');
+  trend();table();
+}
+['metric','from','to'].forEach(id=>$(id).onchange=trend);
+$('top').onchange=ranking;
+$('q').oninput=table;
+$('set').onchange=()=>{sort=[0,1];if($('set').value==='cause')sort=[1,-1];table()};
+$('table').onclick=e=>{const i=e.target.dataset.i;if(i===undefined)return;sort=[+i,sort[0]==i?-sort[1]:1];table()};
+$('down').onclick=()=>{
+  const {head,data}=rows();
+  const csv='\ufeff'+[head,...data].map(r=>r.map(v=>`"${String(v??'').replaceAll('"','""')}"`).join(',')).join('\r\n');
+  const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
+  const link=document.createElement('a');link.href=url;link.download='taiwan_mortality.csv';link.click();
+  URL.revokeObjectURL(url);
+};
+$('up').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  const lines=(await f.text()).replace('\ufeff','').trim().split(/\r?\n/);
+  const h=lines.shift().split(',').map(s=>s.trim());
+  const idx=['year','deaths','crude','std'].map(k=>h.indexOf(k));
+  const data=lines.map(l=>{const c=l.split(',');return idx.map(i=>Number(c[i]))});
+  if(idx.includes(-1)||!data.length||data.flat().some(v=>!Number.isFinite(v))){$('msg').textContent='無法讀取：請確認欄位為 year,deaths,crude,std，且數字不含千分位逗號。';return}
+  years=data;sort=[0,1];refresh();$('msg').textContent=`已載入 ${data.length} 筆年度資料。`;
+};
+refresh();ranking();donut();
+const redraw=()=>{trend();ranking();donut()};
+matchMedia('(prefers-color-scheme:dark)').onchange=redraw;
+new MutationObserver(redraw).observe(document.documentElement,{attributeFilter:['data-theme']});
+</script>
+</body>
+</html>
